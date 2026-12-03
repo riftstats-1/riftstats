@@ -539,9 +539,9 @@ npm run tauri build      # bygger installationsfilen
 
 | Namn | Huvudansvar |
 |---|---|
-| … | Infrastruktur, CI/CD, backups |
+| Alexander (`vyasso`) | Infrastruktur, CI/CD, backups |
 | Mehdi | Monitoring |
-| … | API och Riot-integration |
+| Firat (`arok201001`) | API och Riot-integration |
 
 Alla i gruppen ska kunna förklara hela lösningen.
 
