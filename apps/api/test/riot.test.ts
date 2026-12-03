@@ -59,6 +59,14 @@ describe("Riot endpoints and desktop mapping", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("https://europe.api.riotgames.com/riot/account/v1/accounts/by-puuid/id%2Fwith%2Bsymbols");
   });
 
+  it("sends requests to a mock Riot server when RIOT_API_BASE_URL is set (e2e only)", async () => {
+    vi.stubEnv("RIOT_API_BASE_URL", "http://127.0.0.1:4010");
+    await client().getAccountByRiotId("euw1", "Example", "EUW");
+    expect(fetchMock.mock.calls[0][0]).toBe("http://127.0.0.1:4010/europe/riot/account/v1/accounts/by-riot-id/Example/EUW");
+    vi.stubEnv("RIOT_API_BASE_URL", "http://127.0.0.1:4010/evil/path");
+    expect(client).toThrow(TypeError);
+  });
+
   it("maps Riot data to the exact desktop profile and match fields", async () => {
     const riot = client();
     fetchMock.mockResolvedValueOnce(json(fixture.account)).mockResolvedValueOnce(json(fixture.summoner))

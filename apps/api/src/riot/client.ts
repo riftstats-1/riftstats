@@ -31,13 +31,19 @@ async function abortable<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> 
 
 export class RiotClient {
   #apiKey: string;
+  #baseUrl: string | undefined;
   #limiter: RiotLimiter;
   #tail: Promise<void> = Promise.resolve();
 
-  constructor(options: { apiKey?: string } = {}) {
+  constructor(options: { apiKey?: string; baseUrl?: string } = {}) {
     const key = options.apiKey ?? process.env.RIOT_API_KEY;
     if (!key?.trim() || /[\r\n]/.test(key)) throw new TypeError("RIOT_API_KEY saknas eller är ogiltig");
     this.#apiKey = key.trim();
+    // Only for e2e tests: sends requests to a mock Riot server as <base>/<routing host><path>.
+    // Never set in production; the k8s manifests do not define it.
+    const base = (options.baseUrl ?? process.env.RIOT_API_BASE_URL)?.trim();
+    if (base && !/^https?:\/\/[^/]+$/.test(base)) throw new TypeError("RIOT_API_BASE_URL måste vara t.ex. http://127.0.0.1:4010");
+    this.#baseUrl = base || undefined;
     this.#limiter = new RiotLimiter(rateFromEnv("RIOT_RATE_PER_SEC", 18), rateFromEnv("RIOT_RATE_PER_2MIN", 90));
   }
 
@@ -62,7 +68,7 @@ export class RiotClient {
   }
 
   private request<T>(host: string, path: string, parse: (value: unknown) => T, signal?: AbortSignal): Promise<T> {
-    const task = this.#tail.then(() => this.run(`https://${host}.api.riotgames.com${path}`, parse, signal));
+    const task = this.#tail.then(() => this.run(this.#baseUrl ? `${this.#baseUrl}/${host}${path}` : `https://${host}.api.riotgames.com${path}`, parse, signal));
     this.#tail = task.then(() => {}, () => {});
     return abortable(task, signal);
   }

@@ -55,9 +55,66 @@ jobs:
           # Isolated runner-local test database; never production credentials.
           TEST_DATABASE_URL: postgresql://riftstats:test@127.0.0.1:5432/riftstats_test
 
+  e2e:
+    name: E2E (Playwright)
+    # Runs on every pull request and push; build and deploy wait for it.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: riftstats
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: riftstats_e2e
+        ports:
+          - "127.0.0.1:5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U riftstats -d riftstats_e2e"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # Isolated runner-local database; never production credentials.
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+      PGUSER: riftstats
+      PGPASSWORD: test
+      PGDATABASE: riftstats_e2e
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            apps/api/package-lock.json
+            apps/desktop/package-lock.json
+            tests/e2e/package-lock.json
+      - name: Install and build API
+        working-directory: apps/api
+        run: npm ci && npm run build
+      - name: Install desktop frontend
+        working-directory: apps/desktop
+        run: npm ci && npm test
+      - name: Install Playwright
+        working-directory: tests/e2e
+        run: npm ci && npx playwright install --with-deps chromium
+      # Starts the mock Riot API, the API, the fetcher and the built frontend, then runs the browser tests.
+      - name: Run e2e tests
+        working-directory: tests/e2e
+        run: npx playwright test
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            tests/e2e/playwright-report
+            tests/e2e/test-results
+          retention-days: 7
+
   build:
     name: Build and push image
-    needs: test
+    needs: [test, e2e]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
@@ -107,7 +164,7 @@ jobs:
 
   build-web:
     name: Build and push web image
-    needs: test
+    needs: [test, e2e]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
