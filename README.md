@@ -95,12 +95,12 @@ Riot-nyckeln finns bara i backend. Appen anropar aldrig Riot direkt, eftersom ny
 ### Vägen från merge till deploy
 
 1. En pull request mergas till `main`.
-2. GitHub Actions kör typecheck och tester.
+2. GitHub Actions kör typecheck, unit- och integrationstester (mot riktig Postgres) och e2e-tester med Playwright. Bygge och deploy startar bara om alla är gröna.
 3. Docker-imagen för API:t byggs, taggas med commit-SHA och pushas till GitHub Container Registry (`ghcr.io/riftstats-1/riftstats-api`).
 4. Pipelinen ansluter till servern med SSH, sätter in den nya image-taggen i manifesten och kör `kubectl apply`.
 5. Kubernetes gör en rolling update. Nya podar måste klara readiness-proben innan gamla tas bort.
 6. Pipelinen väntar på `kubectl rollout status` och kör ett smoke test mot `https://api.riftstats.se/health`. Misslyckas något görs `kubectl rollout undo`.
-7. Ett separat jobb bygger Tauri-appen på en Windows-runner och laddar upp installationsfilen till CDN:en. *(planerat)*
+7. Ett separat workflow (`desktop.yml`) bygger Tauri-appen på en Windows-runner när `apps/desktop` ändras, lägger installationsfilen i GitHub-releasen `desktop-latest` och startar om CI/CD så att webb-imagen med CDN:en får den nya filen.
 
 ---
 
@@ -133,7 +133,7 @@ Riot-nyckeln finns bara i backend. Appen anropar aldrig Riot direkt, eftersom ny
 │   ├── monitoring/       # Helm-värden för Prometheus, Grafana, Loki, Alloy + guide
 │   └── scripts/          # restore.sh
 ├── tests/
-│   ├── e2e/              # Playwright
+│   ├── e2e/              # Playwright: mock-Riot-server, config och specs/
 │   └── load/             # k6-skript
 ├── .github/workflows/    # CI/CD
 └── README.md
@@ -263,9 +263,9 @@ Champion-, item-, rune- och spell-bilder hämtas från Riots Data Dragon och ser
 | Nivå | Verktyg | Vad testas |
 |---|---|---|
 | Unit (API) | Vitest | Endpoints via `app.inject()`, validering, felhantering, stats-beräkningar, routing-mappning. |
-| Unit (desktop) | Vitest + Testing Library | Komponenter som matchkort och rank-badge, formatering av KDA och tid. |
+| Unit (desktop) | Vitest | Formatering och beräkningar i `src/format.ts`: KDA, CS/min, tid, winrate, Riot ID-parsning. |
 | Integration (API) | Vitest + riktig Postgres | Endpoints mot en testdatabas (Postgres som service-container i CI). Fetchern mot en mockad Riot-server, inklusive 429-hantering. |
-| E2E | Playwright | Gränssnittet körs i webbläsaren mot API:t med mockad Riot: sök spelare → vänta på jobb → se profil och matchhistorik. |
+| E2E | Playwright | Hela kedjan i en riktig webbläsare (Chromium): byggt React-gränssnitt → API → Postgres ← fetcher → mockad Riot. Se nedan. |
 | Last | k6 | Används för VG-demon av autoscaling. Körs inte i pipelinen. |
 
 Riot API anropas **aldrig** i testerna.
@@ -273,6 +273,40 @@ Riot API anropas **aldrig** i testerna.
 ```bash
 cd apps/api
 npm test
+```
+
+### E2E-tester
+
+Ligger i `tests/e2e/`. Playwright startar fyra processer innan testerna körs:
+
+| Process | Port | Vad |
+|---|---|---|
+| `mock-riot.mjs` | 4010 | Liten HTTP-server som svarar som Riots API, med data från `apps/api/test/fixtures/riot.json`. Riot ID:n som börjar på `Missing` ger 404. |
+| API (`MODE=api`) | 3000 | Den byggda backenden (`dist/server.js`) mot Postgres. |
+| Fetcher (`MODE=fetcher`) | 3001 | Samma image-kod, pekad mot mock-servern med `RIOT_API_BASE_URL`. |
+| Frontend | 1420 | Produktionsbygget av desktop-appens React-gränssnitt (`vite build` + `vite preview`) med `VITE_USE_MOCK=false`. |
+
+Bara Riot är mockat. API, fetcher, jobbkö och databas är de riktiga.
+
+| Test | Kontrollerar |
+|---|---|
+| Ny spelare | Sök → API:t svarar 202 → appen visar "Fetching matches" och pollar jobbet → fetchern hämtar från (mock-)Riot och sparar → profil, rank (Gold II, 50 LP) och matchhistorik visas. |
+| Cachad spelare | En andra sökning läses från databasen och gör inga nya anrop mot Riot. |
+| Okänt Riot ID | Jobbet misslyckas och appen visar ett läsbart felmeddelande. |
+| Ogiltigt Riot ID | Valideringen i sökfältet stoppar sökningen innan något anrop görs. |
+
+Varje körning använder nya Riot ID:n, så testerna går att köra flera gånger mot samma databas.
+
+```bash
+# Postgres lokalt (valfri port)
+docker run -d --rm --name riftstats-e2e-pg -e POSTGRES_USER=riftstats -e POSTGRES_PASSWORD=test   -e POSTGRES_DB=riftstats_e2e -p 127.0.0.1:55432:5432 postgres:17-alpine
+
+(cd apps/api && npm ci && npm run build)
+(cd apps/desktop && npm ci)
+cd tests/e2e
+npm ci
+npx playwright install chromium
+PGPORT=55432 npx playwright test
 ```
 
 ---
@@ -283,10 +317,12 @@ GitHub Actions, `.github/workflows/ci-cd.yml`.
 
 | Jobb | Körs | Gör |
 |---|---|---|
-| Test API | varje pull request och push | `npm ci`, typecheck, tester |
-| Build and push image | push till `main` | bygger Docker-imagen och pushar till GHCR med taggarna `<sha>` och `latest` |
+| Test API | varje pull request och push | `npm ci`, typecheck, unit-tester, tester av deploy-/restore-skripten, integrationstester mot Postgres (service-container) |
+| E2E (Playwright) | varje pull request och push | bygger API och frontend, startar Postgres (service-container), mock-Riot, API och fetcher och kör Playwright-testerna i Chromium. Kör även desktop-appens unit-tester. Vid fel laddas rapport och traces upp som artefakt. |
+| Build and push image | push till `main`, när Test API **och** E2E är gröna | bygger Docker-imagen och pushar till GHCR med taggarna `<sha>` och `latest` |
 | Deploy to k3s | push till `main` | SSH till servern, `kubectl apply` av `api.yaml`, `postgres.yaml` och `backup.yaml`, väntar på rollout, smoke test, rollback vid fel |
-| Build desktop | push till `main` *(planerat)* | bygger Tauri-installationsfilen på Windows och laddar upp till CDN:en |
+| Build and push web image / Deploy web and CDN | push till `main`, när Test API och E2E är gröna | bygger nginx-imagen med nedladdningssidan och senaste installationsfilen, rullar ut den, smoke test och rollback vid fel |
+| Desktop release (`desktop.yml`) | push till `main` som ändrar `apps/desktop` | bygger Tauri-installationsfilen på Windows och publicerar den i releasen `desktop-latest` |
 
 **Secrets i GitHub:** `SSH_HOST`, `SSH_PRIVATE_KEY` (en separat deploy-nyckel utan lösenord), `SSH_KNOWN_HOSTS`. Image-pushen använder den inbyggda `GITHUB_TOKEN`.
 
@@ -453,6 +489,7 @@ npm run tauri build      # bygger installationsfilen
 | `DATABASE_URL` | api, fetcher | Postgres-anslutning *(planerat)* |
 | `MODE` | api, fetcher | `api` eller `fetcher`, styr vilken roll processen har *(planerat)* |
 | `RIOT_RATE_PER_SEC` / `RIOT_RATE_PER_2MIN` | fetcher | Rate limit, standard 18 / 90 *(planerat)* |
+| `RIOT_API_BASE_URL` | fetcher | Endast e2e-tester: skickar Riot-anrop till mock-servern. Sätts aldrig i produktion. |
 | `VITE_API_URL` | desktop (build) | `https://api.riftstats.se` |
 
 **Kubernetes-secrets** (skapas manuellt på servern, checkas aldrig in)
