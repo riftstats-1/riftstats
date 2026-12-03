@@ -539,9 +539,9 @@ npm run tauri build      # bygger installationsfilen
 
 | Namn | Huvudansvar |
 |---|---|
-| Firat (`arok201001`) | Desktop-app, API-grund och CI/CD-pipeline, Postgres och backups, e2e-tester |
-| Mehdi | Riot-integration och fetcher, match- och champion-endpoints, monitoring-dashboard, deploy- och restore-skript |
-| Alexander (`vyasso`) | Nedladdningssida och CDN, release-workflow för desktop-appen, lasttester med k6 |
+| Firat (`arok201001`) | k3s-uppsättningen (API-deployment, ingress med TLS, HPA, PodDisruptionBudget), CI/CD-pipeline, Postgres och backups, API-grund, desktop-app, e2e-tester |
+| Mehdi | Riot-integration och fetcher (inklusive fetcherns deployment i k3s), match- och champion-endpoints, monitoring-dashboard, deploy- och restore-skript |
+| Alexander (`vyasso`) | Nedladdningssida och CDN (nginx och `web`-deployment i k3s), release-workflow för desktop-appen, lasttester med k6 |
 
 Alla i gruppen ska kunna förklara hela lösningen.
 
